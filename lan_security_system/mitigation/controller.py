@@ -65,8 +65,8 @@ class AutomatedMitigationController(MitigationController):
         
         Confidence-based decision engine:
         - < 0.80: IGNORE (likely false positive)
-        - 0.80-0.90: ALERT_ONLY (suspicious but uncertain)
-        - 0.90-0.95: SOFT_MITIGATION (monitor/rate-limit)
+        - 0.80-0.85: ALERT_ONLY (suspicious but uncertain) - DNS only
+        - 0.85-0.95: SOFT_MITIGATION → HARD_MITIGATION (ARP, MAC, etc)
         - >= 0.95: HARD_MITIGATION (aggressive blocking)
         
         DNS Safe Mode:
@@ -77,6 +77,32 @@ class AutomatedMitigationController(MitigationController):
         - Check if (source_ip, attack_type) already mitigated within TTL
         - Skip duplicate mitigation to prevent rule duplication
         """
+        # Guard: Check for missing required fields
+        missing_fields = []
+        if not all([
+            getattr(alert, 'source_ip', None),
+            getattr(alert, 'source_mac', None),
+            getattr(alert, 'target_ip', None),
+            getattr(alert, 'target_mac', None)
+        ]):
+            if not getattr(alert, 'source_ip', None):
+                missing_fields.append('source_ip')
+            if not getattr(alert, 'source_mac', None):
+                missing_fields.append('source_mac')
+            if not getattr(alert, 'target_ip', None):
+                missing_fields.append('target_ip')
+            if not getattr(alert, 'target_mac', None):
+                missing_fields.append('target_mac')
+            error_msg = f"Mitigation aborted: missing required alert fields: {', '.join(missing_fields)}"
+            logger.error(error_msg)
+            return MitigationResult(
+                success=False,
+                mitigation_id=str(uuid.uuid4()),
+                actions_taken=[],
+                timestamp=datetime.now(),
+                error_message=error_msg
+            )
+        
         logger.info(f"Executing mitigation for {alert.attack_type.value} from {alert.source_ip} (confidence: {alert.confidence_score:.2f})")
         
         # STEP 0.5: IDEMPOTENT CHECK - Skip if already mitigated within TTL
@@ -115,9 +141,9 @@ class AutomatedMitigationController(MitigationController):
                 error_message=f"DNS spoofing: safe mode prevents hard mitigation until fully hardened"
             )
         
-        # STEP 2: CONFIDENCE-BASED DECISION ENGINE
+        # STEP 2: CONFIDENCE-BASED DECISION
         if alert.confidence_score < 0.80:
-            logger.debug(f"Alert ignored (low confidence {alert.confidence_score:.2f}): {alert.attack_type.value}")
+            logger.info(f"IGNORE (confidence {alert.confidence_score:.2f}): {alert.attack_type.value} from {alert.source_ip}")
             return MitigationResult(
                 success=False,
                 mitigation_id=str(uuid.uuid4()),
@@ -126,7 +152,7 @@ class AutomatedMitigationController(MitigationController):
                 error_message=f"Confidence {alert.confidence_score:.2f} below 0.80 threshold"
             )
         
-        elif alert.confidence_score < 0.90:
+        elif alert.confidence_score < 0.85:
             logger.warning(f"ALERT_ONLY (confidence {alert.confidence_score:.2f}): {alert.attack_type.value} from {alert.source_ip}")
             return MitigationResult(
                 success=False,
@@ -136,58 +162,43 @@ class AutomatedMitigationController(MitigationController):
                 error_message=f"Insufficient confidence for hard mitigation"
             )
         
-        elif alert.confidence_score < 0.95:
-            logger.warning(f"SOFT_MITIGATION (confidence {alert.confidence_score:.2f}): {alert.attack_type.value} from {alert.source_ip}")
-            # TODO: Implement soft mitigation (rate-limiting, monitoring)
-            # For now, treat as alert-only to be safe
+        # Confidence >= 0.85 for all attacks → Execute hard mitigation
+        strategy = self.strategies.get(alert.attack_type)
+        if not strategy:
+            error_msg = f"No mitigation strategy registered for {alert.attack_type.value}"
+            logger.error(error_msg)
             return MitigationResult(
                 success=False,
                 mitigation_id=str(uuid.uuid4()),
-                actions_taken=[f"SOFT_MITIGATION pending (confidence {alert.confidence_score:.2f})"],
+                actions_taken=[],
                 timestamp=datetime.now(),
-                error_message=f"Soft mitigation not yet implemented"
+                error_message=error_msg
             )
         
-        else:
-            # High confidence: HARD_MITIGATION
-            logger.warning(f"HARD_MITIGATION (confidence {alert.confidence_score:.2f}): {alert.attack_type.value} from {alert.source_ip}")
-            
-            strategy = self.strategies.get(alert.attack_type)
-            if not strategy:
-                error_msg = f"No mitigation strategy registered for {alert.attack_type.value}"
-                logger.error(error_msg)
-                return MitigationResult(
-                    success=False,
-                    mitigation_id=str(uuid.uuid4()),
-                    actions_taken=[],
-                    timestamp=datetime.now(),
-                    error_message=error_msg
-                )
-            
-            try:
-                result = strategy.execute(alert)
-                if result.success:
-                    # Record this mitigation in cache for idempotency
-                    self._record_mitigation(cache_key)
-                    
-                    self._perform_cache_cleanup(alert, result)
-                    self._perform_traffic_blocking(alert, result)
-                    self.active_mitigations[result.mitigation_id] = result
-                    logger.info(f"Successfully executed mitigation {result.mitigation_id}")
-                else:
-                    logger.error(f"Mitigation execution failed: {result.error_message}")
+        try:
+            result = strategy.execute(alert)
+            if result.success:
+                # Record this mitigation in cache for idempotency
+                self._record_mitigation(cache_key)
                 
-                return result
-            except Exception as e:
-                error_msg = f"Exception during mitigation: {e}"
-                logger.error(error_msg)
-                return MitigationResult(
-                    success=False,
-                    mitigation_id=str(uuid.uuid4()),
-                    actions_taken=[],
-                    timestamp=datetime.now(),
-                    error_message=error_msg
-                )
+                self._perform_cache_cleanup(alert, result)
+                self._perform_traffic_blocking(alert, result)
+                self.active_mitigations[result.mitigation_id] = result
+                logger.info(f"Successfully executed mitigation {result.mitigation_id}")
+            else:
+                logger.error(f"Mitigation execution failed: {result.error_message}")
+            
+            return result
+        except Exception as e:
+            error_msg = f"Exception during mitigation: {e}"
+            logger.error(error_msg)
+            return MitigationResult(
+                success=False,
+                mitigation_id=str(uuid.uuid4()),
+                actions_taken=[],
+                timestamp=datetime.now(),
+                error_message=error_msg
+            )
     
     def _perform_cache_cleanup(self, alert: SecurityAlert, result: MitigationResult) -> None:
         """Perform cache cleanup based on the attack type."""

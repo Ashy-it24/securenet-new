@@ -49,6 +49,17 @@ network:
   promiscuous_mode: true            # Enable promiscuous mode for monitoring
   capture_filter: ""                # No filter - capture all traffic
 
+# Mitigation strategy configuration
+mitigation:
+  enabled: true                      # Enable automatic mitigation
+  confidence_threshold_alert_only: 0.85  # Alert-only mode threshold (DNS: 0.85, ARP/MAC: execute at 0.85)
+  confidence_threshold_hard: 0.95    # Hard mitigation threshold
+  dns_safe_mode: false              # Allow DNS hard mitigation (if confidence >= 0.95)
+  arp_spoofing_mitigation: true      # Enable ARP spoofing mitigation
+  mac_flooding_mitigation: true      # Enable MAC flooding mitigation
+  dns_spoofing_mitigation: true      # Enable DNS spoofing mitigation
+  mitigation_ttl_seconds: 300        # TTL for mitigation cache (5 minutes)
+  
 # Production alerting system
 alerting:
   console_alerts: false             # Disable console alerts in production

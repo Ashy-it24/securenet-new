@@ -55,12 +55,46 @@ class ProductionSecuritySystem:
                 logger.error("Failed to initialize production system")
                 return False
             
+            # Initialize baseline for detectors (critical for DNS/ARP detection)
+            self._initialize_detector_baselines()
+            
             logger.info("Production security system initialized successfully")
             return True
             
         except Exception as e:
             logger.error(f"Production system initialization failed: {e}")
             return False
+    
+    def _initialize_detector_baselines(self) -> None:
+        """Initialize baseline data for all detectors (DNS, ARP, etc.)."""
+        try:
+            from ..core.interfaces import NetworkBaseline
+            from datetime import datetime
+            
+            # Create baseline with common DNS servers and network info
+            baseline = NetworkBaseline(
+                dns_cache={
+                    "google.com": "8.8.8.8",
+                    "cloudflare.com": "1.1.1.1",
+                    "dns.google": "8.8.8.8",
+                    "dns.cloudflare.com": "1.1.1.1",
+                    "opendns.com": "208.67.222.222"
+                },
+                mac_port_mappings={},
+                arp_table={},
+                baseline_timestamp=datetime.now()
+            )
+            
+            # Get detection engine and update baseline
+            detection_engine = self.orchestrator.integrator.get_component('detection_engine')
+            if detection_engine:
+                detection_engine.update_baseline(baseline)
+                logger.info("Detector baselines initialized (DNS, ARP, CAM)")
+            else:
+                logger.warning("Detection engine not available for baseline update")
+                
+        except Exception as e:
+            logger.warning(f"Failed to initialize detector baselines: {e}")
     
     def start_monitoring(self, interface: str) -> bool:
         """Start real-time network monitoring."""

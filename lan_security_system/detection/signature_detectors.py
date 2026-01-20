@@ -179,15 +179,20 @@ class MACFloodingDetector(BaseDetector):
     def _create_alert(self, packet_data: bytes, source_mac: str, 
                      port: int, mac_count: int) -> SecurityAlert:
         """Create security alert for MAC flooding detection."""
+        packet = Ether(packet_data)
+        # Try to extract IP layer info if present
+        source_ip = packet[IP].src if IP in packet else ""
+        target_ip = packet[IP].dst if IP in packet else ""
+        target_mac = packet.dst if hasattr(packet, "dst") else ""
         return SecurityAlert(
             timestamp=datetime.now(),
             alert_id=str(uuid.uuid4()),
             attack_type=AttackType.MAC_FLOODING,
             confidence_score=0.85,
             source_mac=source_mac,
-            source_ip="",
-            target_mac="",
-            target_ip="",
+            source_ip=source_ip,
+            target_mac=target_mac,
+            target_ip=target_ip,
             affected_hosts=[f"port_{port}"],
             raw_packet_data=packet_data,
             detection_method=DetectionMethod.SIGNATURE_BASED

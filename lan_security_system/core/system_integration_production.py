@@ -203,6 +203,9 @@ class ProductionComponentIntegrator:
         """Log mitigation completion in production."""
         try:
             mitigation_result = event_data['mitigation_result']
+            if mitigation_result is None:
+                logger.error("Mitigation result missing; skipping logging")
+                return
             event_logger = self._components['event_logger']
             event_logger.log_mitigation_action(mitigation_result)
             
@@ -212,8 +215,11 @@ class ProductionComponentIntegrator:
     def _handle_mitigation_complete_recovery(self, event_data: Dict[str, Any]) -> None:
         """Handle mitigation completion by triggering recovery in production."""
         try:
-            alert = event_data['alert']
-            mitigation_result = event_data['mitigation_result']
+            alert = event_data.get('alert')
+            mitigation_result = event_data.get('mitigation_result')
+            if mitigation_result is None or alert is None:
+                logger.error("Mitigation result or alert missing; skipping recovery")
+                return
             
             # Only trigger recovery if mitigation was successful
             if mitigation_result.success:
@@ -235,7 +241,8 @@ class ProductionComponentIntegrator:
             logger.error(f"Failed to initiate production recovery: {e}")
             self.emit_event('system_error', {
                 'error_type': 'recovery_error',
-                'mitigation_id': event_data['mitigation_result'].mitigation_id,
+                'mitigation_id': (event_data.get('mitigation_result').mitigation_id
+                                  if event_data.get('mitigation_result') is not None else None),
                 'error_message': str(e),
                 'timestamp': datetime.now()
             })
@@ -243,7 +250,10 @@ class ProductionComponentIntegrator:
     def _handle_recovery_complete_logging(self, event_data: Dict[str, Any]) -> None:
         """Log recovery completion in production."""
         try:
-            recovery_result = event_data['recovery_result']
+            recovery_result = event_data.get('recovery_result')
+            if recovery_result is None:
+                logger.error("Recovery result missing; skipping recovery logging")
+                return
             event_logger = self._components['event_logger']
             event_logger.log_recovery_confirmation(recovery_result)
             
